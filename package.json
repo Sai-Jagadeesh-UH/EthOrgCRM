@@ -13,6 +13,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "preview": "vite preview --host 127.0.0.1",
+    "db:generate": "drizzle-kit generate",
     "db:migrate": "cf d1 migrations apply 00000000-0000-4000-8000-000000000001 --local",
     "admin:create": "node scripts/create-admin.ts",
     "setup:local": "node scripts/setup-local.mjs",
@@ -22,6 +23,7 @@
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.2",
     "bcryptjs": "^3.0.3",
+    "drizzle-orm": "^0.45.4",
     "hono": "^5.0.1",
     "lucide-react": "^1.95.0",
     "react": "^19.3.1",
@@ -40,6 +42,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
     "cf": "^1.1.0",
+    "drizzle-kit": "^0.31.11",
     "jsdom": "^31.2.0",
     "miniflare": "^5.20261208.1",
     "typescript": "^7.0.2",
@@ -47,7 +50,11 @@
     "vitest": "^5.1.2"
   },
   "workspaces": [
-    "src/api", "src/web", "src/web/admin", "src/web/client", "src/workflows",
+    "src/api",
+    "src/web",
+    "src/web/admin",
+    "src/web/client",
+    "src/workflows",
     "packages/*"
   ]
 }

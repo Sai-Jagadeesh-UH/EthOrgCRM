@@ -21,3 +21,7 @@ Open /login on the printed origin. Setup preserves an existing .dev.vars. Local 
 Run npm run build:admin or npm run build:client after editing that portal and reload the page. Both build automatically before dev and build. Run npm test and npm run build before review. Run npm run preview to check the built Worker.
 
 The cf scaffold is adapted to a single Worker. Storage, WebSockets and notification services are not mounted. Revisit TanStack Query when CRM pages share live requests or need cache invalidation.
+
+## Database migrations
+
+D1 applies `migrations/*.sql` in name order (`npm run db:migrate`). To change the schema, edit `src/drizzle/schema.ts`, run `npm run db:generate`, review the SQL, then run `npm test` and `npm run db:migrate`. The `_baseline` migration is intentionally a no-op.
