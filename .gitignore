@@ -1,10 +1,29 @@
+# Dependencies
 node_modules/
+
+# Build output (public/fonts is source and stays tracked)
 dist/
-public/*
-!public/fonts/
+public/admin/
+public/client/
+*.tsbuildinfo
+.vite/
+
+# Local Cloudflare state: D1, KV, simulated email, generated types
 .cloudflare/
 .wrangler/
+
+# Secrets
 .dev.vars*
 .env*
+!.env.example
+!.dev.vars.example
+
+# Logs and test output
+*.log
 coverage/
+
+# Editor, OS and tooling
 .DS_Store
+.worktrees/
+.claude/settings.local.json
+.playwright-mcp/

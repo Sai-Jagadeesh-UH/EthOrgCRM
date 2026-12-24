@@ -27,7 +27,7 @@ export const statements = [
     ["Clothing allowance", 200],
   ] as [string, number][],
 }));
-export type Message = {
+type Message = {
   documents?: File[];
   author: string;
   text: string;

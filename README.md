@@ -16,7 +16,7 @@ Open /login on the printed origin. Setup preserves an existing .dev.vars. Local 
 - src/api/worker.ts runs Hono and LoginCF account, verification, password and session flows. The Worker runs before assets. The HttpOnly portal cookie lets Hono verify the session and role for HTML and chunks under /admin and /client.
 - src/web holds the public sign-in app. src/web/admin and src/web/client are independent Vite entry points. src/web/portal contains shared UI2 pages with hash navigation and sample data. Treat browser navigation as presentation only. Authorize every future data endpoint in Hono.
 - src/workflows/maintenance.ts handles hourly cleanup.
-- packages/shared/src/import-rows.ts describes UI1 source rows. No UI1 runtime or record import is included. The inherited cf schemas are reference types. Use LoginCF migrations and policy for current accounts.
+- packages/shared/src/import-rows.ts describes UI1 source rows. No UI1 runtime or record import is included. Use LoginCF migrations and policy for current accounts.
 
 Run npm run build:admin or npm run build:client after editing that portal and reload the page. Both build automatically before dev and build. Run npm test and npm run build before review. Run npm run preview to check the built Worker.
 

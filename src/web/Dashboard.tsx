@@ -1,9 +1,7 @@
 import { Portal } from "./portal/main";
-import PasswordField from './PasswordField';
-import { PASSWORD_MESSAGE } from '../../packages/shared/src/policy';
-import { useEffect, useRef, useState, type FormEvent, type InputHTMLAttributes, type ReactNode } from 'react';
-import { Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
-import { api, data, saveToken, clearToken, type Identity } from './api';
+import { useEffect, useState } from 'react';
+import { Navigate, useNavigate } from 'react-router-dom';
+import { api, data, clearToken, type Identity } from './api';
 
 import { useSubmission } from './App';
 export function Dashboard({ role, ...props }: Omit<React.ComponentProps<typeof Portal>, 'logout' | 'identity'>) {

@@ -7,10 +7,10 @@ import { jwt, sign, type JwtVariables } from 'hono/jwt';
 import { createMiddleware } from 'hono/factory';
 import { token } from './security';
 export type Account = typeof accounts.$inferSelect;
-export interface SessionStore { get<T>(key: string, type: 'json'): Promise<T | null>; put(key: string, value: string, options: { expirationTtl: number }): Promise<void>; }
+interface SessionStore { get<T>(key: string, type: 'json'): Promise<T | null>; put(key: string, value: string, options: { expirationTtl: number }): Promise<void>; }
 export type Env = { Bindings: EmailBindings & { ASSETS?: { fetch(request: Request): Promise<Response> }; DB?: D1Database; SESSIONS?: SessionStore; JWT_SECRET?: string }; Variables: JwtVariables<Record<string, unknown>> & { account: Account } };
 export const SESSION_SECONDS = 45 * 60;
-export const sessionKey = (id: string, version: number) => `session:${id}:${version}`;
+const sessionKey = (id: string, version: number) => `session:${id}:${version}`;
 export const authConfigured = (env: Env['Bindings']) => !!(env.DB && env.SESSIONS && env.JWT_SECRET && env.JWT_SECRET.length >= 32);
 export const authenticate = createMiddleware<Env>(async (c, next) => {
   if (!authConfigured(c.env)) return c.json({ message: 'Account services are not configured yet.' }, 503);

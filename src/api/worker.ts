@@ -14,7 +14,7 @@ import { Hono } from 'hono/tiny';
 import { createFactory } from 'hono/factory';
 import { json } from './typed-json';
 import { HTTPException } from 'hono/http-exception';
-import { authenticate, authConfigured, issueSession, type Account, type Env } from './sessions';
+import { authenticate, authConfigured, issueSession, type Env } from './sessions';
 import { bodyLimit } from 'hono/body-limit';
 import { secureHeaders } from 'hono/secure-headers';
 import { RECOVERY_CODE_SECONDS, type RecoveryMailer } from './email';

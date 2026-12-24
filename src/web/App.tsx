@@ -2,7 +2,7 @@ import PasswordField from './PasswordField';
 import { PASSWORD_MESSAGE, MOBILE_MESSAGE, validMobile } from '../../packages/shared/src/policy';
 import { useEffect, useRef, useState, type FormEvent, type InputHTMLAttributes, type ReactNode } from 'react';
 import { Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
-import { api, data as read, saveToken, clearToken, type Identity } from './api';
+import { api, data as read, saveToken, type Identity } from './api';
 
 function Field({ label, ...props }: InputHTMLAttributes<HTMLInputElement> & { label: string }) {
   return <label>{label}<input name={label} required {...props} /></label>;
