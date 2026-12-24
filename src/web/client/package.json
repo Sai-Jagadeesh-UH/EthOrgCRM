@@ -1,0 +1,6 @@
+{
+  "name": "@ethorg/client",
+  "private": true,
+  "type": "module",
+  "exports": "./main.tsx"
+}

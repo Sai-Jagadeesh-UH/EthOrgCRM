@@ -1,0 +1,6 @@
+{
+  "name": "@ethorg/web",
+  "private": true,
+  "type": "module",
+  "exports": "./main.tsx"
+}

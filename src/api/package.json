@@ -1,0 +1,6 @@
+{
+  "name": "@ethorg/api",
+  "private": true,
+  "type": "module",
+  "exports": "./worker.ts"
+}

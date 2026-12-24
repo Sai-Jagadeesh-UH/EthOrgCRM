@@ -1,0 +1,53 @@
+{
+  "name": "ethorgcrm",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "predev": "npm run portals",
+    "prebuild": "npm run portals",
+    "portals": "node scripts/build-portals.mjs",
+    "dev": "vite --host 127.0.0.1",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "preview": "vite preview --host 127.0.0.1",
+    "db:migrate": "cf d1 migrations apply 00000000-0000-4000-8000-000000000001 --local",
+    "admin:create": "node scripts/create-admin.ts",
+    "setup:local": "node scripts/setup-local.mjs",
+    "build:admin": "node scripts/build-portals.mjs admin",
+    "build:client": "node scripts/build-portals.mjs client"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "^5.3.2",
+    "bcryptjs": "^3.0.3",
+    "hono": "^5.0.1",
+    "lucide-react": "^1.95.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.7",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.3",
+    "@cloudflare/workers-types": "^5.20261209.1",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.15",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "cf": "^1.1.0",
+    "jsdom": "^31.2.0",
+    "miniflare": "^5.20261208.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
+  },
+  "workspaces": [
+    "src/api", "src/web", "src/web/admin", "src/web/client", "src/workflows",
+    "packages/*"
+  ]
+}
