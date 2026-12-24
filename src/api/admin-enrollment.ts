@@ -1,13 +1,14 @@
 import { challengeCode, enqueueMail } from '../workflows/mail';
-import { Hono } from 'hono';
+import { Hono } from 'hono/tiny';
+import { json } from './typed-json';
 import type { Env } from './sessions';
 import { RECOVERY_CODE_SECONDS, type RecoveryMailer } from './email';
 import { canonicalEmail, digest, token, validEmail } from './security';
 import { withinLimit } from './rate-limit';
 export const adminEmail = (email: string) => validEmail(email) && email.endsWith('@ethosailsolutions.org');
 export function signupEnrollment(mailer?: RecoveryMailer, adminOnly=false) {
-  const app = new Hono<Env>();
-  app.post('/start', async c => {
+  return new Hono<Env>()
+  .post('/start', json<{ email: string }>(), async c => {
     const data = await c.req.json<{email?:unknown}>().catch(()=>null);
     const email = canonicalEmail(typeof data?.email === 'string' ? data.email : '');
     if (adminOnly && !adminEmail(email)) return c.json({message:'This email is not eligible for administrator signup.'},403);
@@ -25,8 +26,8 @@ export function signupEnrollment(mailer?: RecoveryMailer, adminOnly=false) {
     ]);
     try{const purpose=adminEmail(email)?'admin_signup':'client_signup'; await (mailer ? mailer.sendCode(email,code,purpose) : enqueueMail(c.env,{type:'verification',purpose,id}));}catch{await db.prepare('UPDATE admin_enrollments SET consumed=1 WHERE id=?').bind(id).run();return c.json({message:'Unable to send the verification code. Please try again later.'},503);}
     return c.json({challengeId:id});
-  });
-  app.post('/verify',async c=>{
+  })
+  .post('/verify',json<{ challengeId: string; code: string }>(),async c=>{
     const data=await c.req.json<{challengeId?:unknown;code?:unknown}>().catch(()=>null);
     if(typeof data?.challengeId!=='string'||data.challengeId.length!==64||typeof data.code!=='string')return c.json({message:'Incorrect or expired code. Try again or request a new code.'},400);
     const db=c.env.DB!,time=Math.floor(Date.now()/1000),id=data.challengeId;
@@ -36,5 +37,4 @@ export function signupEnrollment(mailer?: RecoveryMailer, adminOnly=false) {
     if(result.meta.changes!==1)return c.json({message:'Incorrect or expired code. Try again or request a new code.'},400);
     return c.json({signupToken});
   });
-  return app;
 }
