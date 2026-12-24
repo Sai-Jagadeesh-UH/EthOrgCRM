@@ -1,3 +1,6 @@
+import { and, eq, exists, gt, inArray, lt, sql } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/d1';
+import { accounts, admin_enrollments, challenges } from '../drizzle/schema';
 import { challengeCode, enqueueMail, consumeMail } from '../workflows/mail';
 import { MOBILE_MESSAGE, validMobile } from '../../packages/shared/src/policy';
 import { mountAssets } from './modules/assets';
@@ -19,14 +22,16 @@ import { canonicalEmail, digest, hashPassword, PASSWORD_MESSAGE, token, validEma
 
 type Ctx = Context<Env>;
 const now = () => Math.floor(Date.now() / 1000);
-const database = (c: Ctx) => c.env.DB!;
+const database = (c: Ctx) => drizzle(c.env.DB!);
+// True only when the previous statement in the same batch changed exactly one row.
+const previousChangedOne = sql`changes()=1`;
 const fail = (c: Ctx, message: string, status: 400 | 401 | 403 | 409 | 429 | 503 = 400) => c.json({ message }, status);
 const invalidCode = 'Incorrect or expired code. Try again or request a new code.';
 async function body(c: Ctx): Promise<Record<string, unknown>> { try { const data = await c.req.json(); return data && typeof data === 'object' && !Array.isArray(data) ? data as Record<string, unknown> : {}; } catch { return {}; } }
 function text(data: Record<string, unknown>, key: string) { return typeof data[key] === 'string' ? data[key] : ''; }
-async function account(c: Ctx, email: string) { return database(c).prepare('SELECT * FROM accounts WHERE email=?').bind(email).first<Account>(); }
+async function account(c: Ctx, email: string) { return database(c).select().from(accounts).where(eq(accounts.email, email)).get(); }
 function current(c: Ctx) { return c.get('account'); }
-const allowed = (c: Ctx, key: string, max: number, seconds: number) => withinLimit(database(c), key, max, seconds);
+const allowed = (c: Ctx, key: string, max: number, seconds: number) => withinLimit(c.env.DB!, key, max, seconds);
 // Verified against for unknown emails so they cost the same hashing work as real ones.
 const DUMMY_HASH = `pbkdf2:100000:${'0'.repeat(32)}:${'0'.repeat(64)}`;
 export function createApp(mailer?: RecoveryMailer) {
@@ -84,23 +89,44 @@ export function createApp(mailer?: RecoveryMailer) {
 
     const authorization=text(data,'signupToken');
     if(authorization.length!==64)return fail(c,'Verify your email before creating your account.',403);
-    const tokenHash=await digest(authorization),time=now();
-    const grant=await database(c).prepare('SELECT id FROM admin_enrollments WHERE email=? AND token_hash=? AND verified=1 AND consumed=0 AND expires_at>?').bind(email,tokenHash,time).first();
+    const tokenHash=await digest(authorization);
+    // Re-evaluated inside each write below, so a grant consumed or expired meanwhile is rejected.
+    const liveGrant=()=>and(eq(admin_enrollments.email,email),eq(admin_enrollments.token_hash,tokenHash),eq(admin_enrollments.verified,1),eq(admin_enrollments.consumed,0),gt(admin_enrollments.expires_at,now()));
+    const db=database(c);
+    const consumeGrants=()=>db.update(admin_enrollments).set({consumed:1}).where(and(eq(admin_enrollments.email,email),previousChangedOne));
+    const grant=await db.select({id:admin_enrollments.id}).from(admin_enrollments).where(liveGrant()).get();
     if(!grant)return fail(c,'Signup verification is invalid or expired.',403);
     const encoded=await hashPassword(password);
     if (adminEmail(email)) {
-      const results=await database(c).batch([
-        database(c).prepare("INSERT INTO accounts(id,email,role,state,full_name,mobile,password_hash) SELECT ?,email,'admin','active',?,?,? FROM admin_enrollments WHERE email=? AND token_hash=? AND verified=1 AND consumed=0 AND expires_at>? ON CONFLICT(email) DO UPDATE SET role='admin',state='active',full_name=excluded.full_name,mobile=excluded.mobile,password_hash=excluded.password_hash,version=accounts.version+1 WHERE accounts.state='pending'").bind(crypto.randomUUID(),name,mobile,encoded,email,tokenHash,now()),
-        database(c).prepare('UPDATE admin_enrollments SET consumed=1 WHERE email=? AND changes()=1').bind(email),
+      // Selected fields must list every accounts column, in schema order.
+      const results=await db.batch([
+        db.insert(accounts).select(qb=>qb.select({
+          id:sql<string>`${crypto.randomUUID()}`.as('id'),
+          email:admin_enrollments.email,
+          role:sql<'admin'>`'admin'`.as('role'),
+          state:sql<'active'>`'active'`.as('state'),
+          full_name:sql<string>`${name}`.as('full_name'),
+          mobile:sql<string>`${mobile}`.as('mobile'),
+          password_hash:sql<string>`${encoded}`.as('password_hash'),
+          version:sql<number>`0`.as('version'),
+        }).from(admin_enrollments).where(liveGrant()))
+          .onConflictDoUpdate({
+            target:accounts.email,
+            set:{role:'admin',state:'active',full_name:sql`excluded.full_name`,mobile:sql`excluded.mobile`,password_hash:sql`excluded.password_hash`,version:sql`${accounts.version}+1`},
+            setWhere:eq(accounts.state,'pending'),
+          }),
+        consumeGrants(),
       ]);
       if(results[0].meta.changes!==1)return fail(c,'You already have an account. Please log in.',409);
       return c.json({});
     }
     const found = await account(c, email); if (!found) return fail(c, 'This email isn’t registered. Please contact the admin team to register before signing up.', 403);
     if (found.state !== 'pending' || found.role !== 'client') return fail(c, 'You already have an account. Please log in.', 409);
-    const [result] = await database(c).batch([
-      database(c).prepare("UPDATE accounts SET full_name=?,mobile=?,password_hash=?,state='active',version=version+1 WHERE id=? AND email=? AND state='pending' AND role='client' AND EXISTS(SELECT 1 FROM admin_enrollments WHERE email=? AND token_hash=? AND verified=1 AND consumed=0 AND expires_at>?)").bind(name,mobile,encoded,found.id,email,email,tokenHash,now()),
-      database(c).prepare('UPDATE admin_enrollments SET consumed=1 WHERE email=? AND changes()=1').bind(email),
+    const [result] = await db.batch([
+      db.update(accounts).set({ full_name: name, mobile, password_hash: encoded, state: 'active', version: sql`${accounts.version}+1` })
+        .where(and(eq(accounts.id, found.id), eq(accounts.email, email), eq(accounts.state, 'pending'), eq(accounts.role, 'client'),
+          exists(db.select({ id: admin_enrollments.id }).from(admin_enrollments).where(liveGrant())))),
+      consumeGrants(),
     ]);
     if (result.meta.changes !== 1) return fail(c, 'You already have an account. Please log in.', 409);
     return c.json({});
@@ -110,7 +136,7 @@ export function createApp(mailer?: RecoveryMailer) {
   .get('/api/auth/me', async c => { const found = await current(c); return found ? c.json({ role: found.role, email: found.email, name: found.full_name?.trim() || found.email }) : fail(c, 'Please log in.', 401); })
   .post('/api/auth/logout', json<Record<string, never>>(), async c => {
     const account = current(c);
-    await database(c).prepare('UPDATE accounts SET version=version+1 WHERE id=? AND version=?').bind(account.id, account.version).run();
+    await database(c).update(accounts).set({ version: sql`${accounts.version}+1` }).where(and(eq(accounts.id, account.id), eq(accounts.version, account.version)));
     deleteCookie(c, 'portal', { path: '/' });
     // Leave KV to expire: deleting after a read could erase a concurrent newer login.
     return c.json({});
@@ -118,7 +144,7 @@ export function createApp(mailer?: RecoveryMailer) {
   .post('/api/admin/clients', json<{ email: string }>(), async c => {
     const admin = await current(c); if (!admin) return fail(c, 'Please log in.', 401); if (admin.role !== 'admin') return fail(c, 'Admin access is required.', 403);
     const email = canonicalEmail(text(await body(c), 'email')); if (!validEmail(email)) return fail(c, 'Enter a valid email address.');
-    const result = await database(c).prepare('INSERT INTO accounts(id,email,role,state) VALUES(?,?,\'client\',\'pending\') ON CONFLICT(email) DO NOTHING').bind(crypto.randomUUID(), email).run();
+    const result = await database(c).insert(accounts).values({ id: crypto.randomUUID(), email, role: 'client', state: 'pending' }).onConflictDoNothing({ target: accounts.email });
     return result.meta.changes === 1 ? c.json({}, 201) : fail(c, 'This email is already registered.', 409);
   })
   .post('/api/auth/password/forgot', json<{ email: string }>(), async c => {
@@ -131,20 +157,24 @@ export function createApp(mailer?: RecoveryMailer) {
     // Unknown/pending addresses receive the same response shape and a nonfunctional random challenge.
     if (!found || found.state !== 'active') return c.json({ challengeId: id });
     const code = await challengeCode(c.env.JWT_SECRET!, id);
-    await database(c).batch([
-      database(c).prepare('UPDATE challenges SET consumed=1 WHERE account_id=?').bind(found.id),
-      database(c).prepare('INSERT INTO challenges(id,account_id,code_hash,expires_at) VALUES(?,?,?,?)').bind(id, found.id, await digest(`${id}:${code}`), now() + RECOVERY_CODE_SECONDS),
+    const db = database(c);
+    await db.batch([
+      db.update(challenges).set({ consumed: 1 }).where(eq(challenges.account_id, found.id)),
+      db.insert(challenges).values({ id, account_id: found.id, code_hash: await digest(`${id}:${code}`), expires_at: now() + RECOVERY_CODE_SECONDS }),
     ]);
-    try { await (mailer ? mailer.sendCode(email, code) : enqueueMail(c.env, { type: 'verification', purpose: 'password_reset', id })); } catch { await database(c).prepare('UPDATE challenges SET consumed=1 WHERE id=?').bind(id).run(); return fail(c, 'Unable to send the verification code. Please try again later.', 503); }
+    try { await (mailer ? mailer.sendCode(email, code) : enqueueMail(c.env, { type: 'verification', purpose: 'password_reset', id })); } catch { await db.update(challenges).set({ consumed: 1 }).where(eq(challenges.id, id)); return fail(c, 'Unable to send the verification code. Please try again later.', 503); }
     return c.json({ challengeId: id });
   })
   .post('/api/auth/password/verify', json<{ challengeId: string; code: string }>(), async c => {
     const data = await body(c); const id = text(data, 'challengeId'); const code = text(data, 'code');
     if (id.length !== 64) return fail(c, invalidCode);
-    const attempt = await database(c).prepare('UPDATE challenges SET attempts=attempts+1 WHERE id=? AND consumed=0 AND verified=0 AND attempts<5 AND expires_at>? RETURNING code_hash').bind(id, now()).first<{ code_hash: string }>();
+    const attempt = await database(c).update(challenges).set({ attempts: sql`${challenges.attempts}+1` })
+      .where(and(eq(challenges.id, id), eq(challenges.consumed, 0), eq(challenges.verified, 0), lt(challenges.attempts, 5), gt(challenges.expires_at, now())))
+      .returning({ code_hash: challenges.code_hash }).get();
     if (!attempt || attempt.code_hash !== await digest(`${id}:${code}`)) return fail(c, invalidCode);
     const resetToken = token();
-    const result = await database(c).prepare('UPDATE challenges SET verified=1,reset_hash=?,reset_expires_at=? WHERE id=? AND verified=0 AND consumed=0 AND expires_at>?').bind(await digest(resetToken), now() + 600, id, now()).run();
+    const result = await database(c).update(challenges).set({ verified: 1, reset_hash: await digest(resetToken), reset_expires_at: now() + 600 })
+      .where(and(eq(challenges.id, id), eq(challenges.verified, 0), eq(challenges.consumed, 0), gt(challenges.expires_at, now())));
     if (result.meta.changes !== 1) return fail(c, invalidCode);
     return c.json({ resetToken });
   })
@@ -152,15 +182,19 @@ export function createApp(mailer?: RecoveryMailer) {
     const data = await body(c); const resetToken = text(data, 'resetToken'); const password = text(data, 'password');
     if (!validPassword(password)) return fail(c, PASSWORD_MESSAGE);
     if (resetToken.length !== 64) return fail(c, 'Password reset authorization is invalid or expired.', 403);
-    const resetHash = await digest(resetToken); const time = now();
-    const valid = await database(c).prepare('SELECT id FROM challenges WHERE reset_hash=? AND verified=1 AND consumed=0 AND reset_expires_at>?').bind(resetHash, time).first();
+    const resetHash = await digest(resetToken);
+    const db = database(c);
+    const usableReset = () => and(eq(challenges.reset_hash, resetHash), eq(challenges.verified, 1), eq(challenges.consumed, 0), gt(challenges.reset_expires_at, now()));
+    const valid = await db.select({ id: challenges.id }).from(challenges).where(usableReset()).get();
     if (!valid) return fail(c, 'Password reset authorization is invalid or expired.', 403);
     const encoded = await hashPassword(password);
     // D1 batch serializes these statements in one transaction. The eligibility condition is
     // evaluated again inside the update, so concurrent uses can change the password only once.
-    const results = await database(c).batch([
-      database(c).prepare('UPDATE accounts SET password_hash=?,version=version+1 WHERE id=(SELECT account_id FROM challenges WHERE reset_hash=? AND verified=1 AND consumed=0 AND reset_expires_at>?)').bind(encoded, resetHash, now()),
-      database(c).prepare('UPDATE challenges SET consumed=1 WHERE account_id=(SELECT account_id FROM challenges WHERE reset_hash=?) AND changes()=1').bind(resetHash),
+    const results = await db.batch([
+      db.update(accounts).set({ password_hash: encoded, version: sql`${accounts.version}+1` })
+        .where(inArray(accounts.id, db.select({ id: challenges.account_id }).from(challenges).where(usableReset()))),
+      db.update(challenges).set({ consumed: 1 })
+        .where(and(inArray(challenges.account_id, db.select({ id: challenges.account_id }).from(challenges).where(eq(challenges.reset_hash, resetHash))), previousChangedOne)),
     ]);
     if (results[0].meta.changes !== 1) return fail(c, 'Password reset authorization is invalid or expired.', 403);
     return c.json({});

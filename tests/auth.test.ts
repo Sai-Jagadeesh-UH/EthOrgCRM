@@ -544,3 +544,13 @@ it('asks for a reset on a legacy bcrypt hash, and the reset restores login', asy
   expect((await post('auth/password/reset', { resetToken, password: 'replacement password' })).status).toBe(200);
   expect((await post('auth/login', { email: 'client@example.com', password: 'replacement password' })).status).toBe(200);
 });
+
+it('upgrades a pending account to administrator on verified admin signup', async () => {
+  const email = 'owner@ethosailsolutions.org';
+  await seed(email);
+  const { challengeId } = await (await post('auth/signup/admin/start', { email })).json() as { challengeId: string };
+  const { signupToken } = await (await post('auth/signup/admin/verify', { challengeId, code: delivered[0].code })).json() as { signupToken: string };
+  expect((await post('auth/signup', { email, fullName: 'Promoted', mobile: '+15555550123', password: 'original password', signupToken })).status).toBe(200);
+  expect(await db.prepare('SELECT role,state,full_name,version FROM accounts').first()).toEqual({ role: 'admin', state: 'active', full_name: 'Promoted', version: 1 });
+  expect(await db.prepare('SELECT COUNT(*) FROM admin_enrollments WHERE consumed=0').first('COUNT(*)')).toBe(0);
+});

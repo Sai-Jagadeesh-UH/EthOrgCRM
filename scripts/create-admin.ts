@@ -1,6 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
+import { drizzle } from "drizzle-orm/d1";
+import { accounts } from "../src/drizzle/schema.ts";
 import {
 	hashPassword,
 	canonicalEmail,
@@ -21,8 +23,11 @@ const password = await prompt.question("Local admin password: ");
 prompt.close();
 if (!validPassword(password)) throw new Error(PASSWORD_MESSAGE);
 const encoded = await hashPassword(password);
-const sql =
-	"INSERT INTO accounts(id,email,role,state,password_hash) VALUES(?,?,'admin','active',?)";
+// Builds the statement only; the cf CLI below owns the local database connection.
+const { sql, params } = drizzle({} as Parameters<typeof drizzle>[0])
+	.insert(accounts)
+	.values({ id: crypto.randomUUID(), email, role: "admin", state: "active", password_hash: encoded })
+	.toSQL();
 const result = spawnSync(
 	process.execPath,
 	[
@@ -34,9 +39,7 @@ const result = spawnSync(
 		"--sql",
 		sql,
 		"--params",
-		crypto.randomUUID(),
-		email,
-		encoded,
+		...params.map(String),
 	],
 	{ stdio: "inherit" },
 );
