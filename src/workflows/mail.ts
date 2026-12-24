@@ -1,5 +1,5 @@
 import type { MessageBatch } from '@cloudflare/workers-types';
-import * as z from 'zod/v4-mini';
+import * as z from 'zod/mini';
 import type { Env } from '../api/sessions';
 import { cloudflareMailer } from '../api/email';
 import { digest, validEmail } from '../api/security';
