@@ -1,8 +1,11 @@
 import type { MessageBatch } from '@cloudflare/workers-types';
+import { and, eq, gt, lt } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/d1';
 import * as z from 'zod/mini';
 import type { Env } from '../api/sessions';
 import { cloudflareMailer } from '../api/email';
 import { digest, validEmail } from '../api/security';
+import { accounts, admin_enrollments, challenges } from '../drizzle/schema';
 
 const mail = z.discriminatedUnion('type', [
   z.object({
@@ -45,12 +48,15 @@ export async function deliverMail(env: Bindings, body: unknown) {
     return;
   }
   if (!env.DB || !env.JWT_SECRET) throw new Error('Auth unavailable');
-  const source = job.purpose === 'password_reset'
-    ? "SELECT a.email, c.code_hash FROM challenges c JOIN accounts a ON a.id=c.account_id WHERE a.state='active' AND c.id=?"
-    : 'SELECT email, code_hash FROM admin_enrollments c WHERE c.id=?';
-  const current = await env.DB.prepare(source +
-    ' AND c.verified=0 AND c.consumed=0 AND c.attempts<5 AND c.expires_at>?')
-    .bind(job.id, Math.floor(Date.now()/1000)).first<{ email: string; code_hash: string }>();
+  const orm = drizzle(env.DB), time = Math.floor(Date.now()/1000);
+  const usable = (t: typeof challenges | typeof admin_enrollments) =>
+    and(eq(t.id, job.id), eq(t.verified, 0), eq(t.consumed, 0), lt(t.attempts, 5), gt(t.expires_at, time));
+  const current = job.purpose === 'password_reset'
+    ? await orm.select({ email: accounts.email, code_hash: challenges.code_hash }).from(challenges)
+      .innerJoin(accounts, eq(accounts.id, challenges.account_id))
+      .where(and(eq(accounts.state, 'active'), usable(challenges))).get()
+    : await orm.select({ email: admin_enrollments.email, code_hash: admin_enrollments.code_hash }).from(admin_enrollments)
+      .where(usable(admin_enrollments)).get();
   if (!current) return;
   const code = await challengeCode(env.JWT_SECRET, job.id);
   if (current.code_hash !== await digest(job.id + ':' + code)) throw new Error('Challenge mismatch');
