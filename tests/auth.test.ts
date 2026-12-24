@@ -361,7 +361,7 @@ it('does not leave live reset authorization after delivery failure', async () =>
   expect((await post('auth/password/forgot', { email: 'client@example.com' })).status).toBe(503);
   expect(await db.prepare('SELECT COUNT(*) AS count FROM challenges WHERE consumed=0').first('count')).toBe(0);
 });
-it('rejects login passwords with bytes beyond bcrypt’s limit', async () => {
+it('rejects login passwords with bytes beyond the 72-byte limit', async () => {
   const password = 'é'.repeat(36);
   await db.prepare('INSERT INTO accounts(id,email,role,state,password_hash) VALUES(?,?,\'client\',\'active\',?)').bind(crypto.randomUUID(), 'unicode@example.com', await hashPassword(password)).run();
   expect((await post('auth/login', { email: 'unicode@example.com', password: password + 'different' })).status).toBe(401);
@@ -531,4 +531,16 @@ it('rejects malformed signup phone numbers before consuming verification', async
     });
     expect(result.status).toBe(400);
   }
+});
+
+it('asks for a reset on a legacy bcrypt hash, and the reset restores login', async () => {
+  await seed('client@example.com', 'client', true);
+  await db.prepare('UPDATE accounts SET password_hash=?').bind('$2b$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW').run();
+  const response = await post('auth/login', { email: 'client@example.com', password: 'original password' });
+  expect(response.status).toBe(403);
+  expect((await response.json() as { message: string }).message).toContain('reset');
+  const { challengeId } = await (await post('auth/password/forgot', { email: 'client@example.com' })).json() as { challengeId: string };
+  const { resetToken } = await (await post('auth/password/verify', { challengeId, code: delivered[0].code })).json() as { resetToken: string };
+  expect((await post('auth/password/reset', { resetToken, password: 'replacement password' })).status).toBe(200);
+  expect((await post('auth/login', { email: 'client@example.com', password: 'replacement password' })).status).toBe(200);
 });

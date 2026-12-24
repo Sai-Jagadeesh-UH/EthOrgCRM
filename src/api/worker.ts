@@ -6,13 +6,16 @@ import { SESSION_SECONDS } from './sessions';
 import { adminEmail, signupEnrollment } from './admin-enrollment';
 import { withinLimit } from './rate-limit';
 import { cleanupAuthData } from '../workflows/maintenance';
-import { Hono, type Context } from 'hono';
+import type { Context } from 'hono';
+import { Hono } from 'hono/tiny';
+import { createFactory } from 'hono/factory';
+import { json } from './typed-json';
 import { HTTPException } from 'hono/http-exception';
 import { authenticate, authConfigured, issueSession, type Account, type Env } from './sessions';
 import { bodyLimit } from 'hono/body-limit';
 import { secureHeaders } from 'hono/secure-headers';
 import { RECOVERY_CODE_SECONDS, type RecoveryMailer } from './email';
-import { canonicalEmail, checkPassword, digest, hashPassword, PASSWORD_MESSAGE, token, validEmail, validPassword } from './security';
+import { canonicalEmail, digest, hashPassword, PASSWORD_MESSAGE, token, validEmail, validPassword, verifyPassword } from './security';
 
 type Ctx = Context<Env>;
 const now = () => Math.floor(Date.now() / 1000);
@@ -24,6 +27,8 @@ function text(data: Record<string, unknown>, key: string) { return typeof data[k
 async function account(c: Ctx, email: string) { return database(c).prepare('SELECT * FROM accounts WHERE email=?').bind(email).first<Account>(); }
 function current(c: Ctx) { return c.get('account'); }
 const allowed = (c: Ctx, key: string, max: number, seconds: number) => withinLimit(database(c), key, max, seconds);
+// Verified against for unknown emails so they cost the same hashing work as real ones.
+const DUMMY_HASH = `pbkdf2:100000:${'0'.repeat(32)}:${'0'.repeat(64)}`;
 export function createApp(mailer?: RecoveryMailer) {
   const app = new Hono<Env>();
   app.use('*', secureHeaders());
@@ -41,16 +46,36 @@ export function createApp(mailer?: RecoveryMailer) {
     }
     await next();
   });
-  app.route('/api/auth/signup/admin', signupEnrollment(mailer,true));
-  app.route('/api/auth/signup/email', signupEnrollment(mailer));
-  app.post('/api/auth/signup/check', async c => {
+  const login = createFactory<Env>().createHandlers(json<{ email: string; password: string }>(), async c => {
+    if (!authConfigured(c.env)) return fail(c, 'Account services are not configured yet.', 503);
+    const data = await body(c); const email = canonicalEmail(text(data, 'email')); const password = text(data, 'password');
+    if (!validEmail(email) || !password || password.length > 64 || new TextEncoder().encode(password).length > 72) return fail(c, 'Email or password is incorrect. Please try again.', 401);
+    if (!await allowed(c, `login:${email}`, 10, 900)) return fail(c, 'Too many login attempts. Please try again later.', 429);
+    const found = await account(c, email);
+    if (found?.state === 'pending') return fail(c, 'Please sign up to complete your account setup.', 403);
+    // Pre-PBKDF2 (bcrypt) hashes can no longer be verified.
+    if (found?.password_hash?.startsWith('$2')) return fail(c, 'Your password needs to be reset. Use “Forgot password?” to set a new one.', 403);
+    const matched = await verifyPassword(password, found?.password_hash || DUMMY_HASH);
+    if (!found || !matched) return fail(c, 'Email or password is incorrect. Please try again.', 401);
+    const signed = await issueSession(c.env, found);
+    if (!signed) return fail(c, 'Account access changed. Please log in again.', 409);
+    setCookie(c, 'portal', signed, { httpOnly: true, sameSite: 'Strict', secure: new URL(c.req.url).protocol === 'https:', path: '/', maxAge: SESSION_SECONDS });
+    return c.json({ token: signed, role: found.role });
+  });
+  app.use('/api/auth/me', authenticate);
+  app.use('/api/auth/logout', authenticate);
+  app.use('/api/admin/*', authenticate);
+  const routes = app
+  .route('/api/auth/signup/admin', signupEnrollment(mailer,true))
+  .route('/api/auth/signup/email', signupEnrollment(mailer))
+  .post('/api/auth/signup/check', json<{ email: string }>(), async c => {
     const data = await body(c); const email = canonicalEmail(text(data, 'email'));
     if (!validEmail(email)) return fail(c, 'Enter a valid email address.');
     if (!await allowed(c, `eligibility:${email}`, 20, 900)) return fail(c, 'Too many requests. Please try again later.', 429);
     const found = await account(c, email);
     return c.json({ outcome: found?.state === 'active' ? 'already_active' : adminEmail(email) ? 'admin_verification_required' : !found ? 'not_registered' : 'eligible' });
-  });
-  app.post('/api/auth/signup', async c => {
+  })
+  .post('/api/auth/signup', json<{ email: string; fullName: string; mobile: string; password: string; signupToken?: string }>(), async c => {
     const data = await body(c); const email = canonicalEmail(text(data, 'email')); const password = text(data, 'password'); const name = text(data, 'fullName').trim(); const mobile = text(data, 'mobile').trim();
     if (!validEmail(email) || !name || name.length > 120) return fail(c, 'Enter a valid email and full name.');
     if (!validMobile(mobile)) return fail(c, MOBILE_MESSAGE);
@@ -79,40 +104,24 @@ export function createApp(mailer?: RecoveryMailer) {
     ]);
     if (result.meta.changes !== 1) return fail(c, 'You already have an account. Please log in.', 409);
     return c.json({});
-  });
-  app.on('POST', ['/api/login', '/api/auth/login'], async c => {
-    if (!authConfigured(c.env)) return fail(c, 'Account services are not configured yet.', 503);
-    const data = await body(c); const email = canonicalEmail(text(data, 'email')); const password = text(data, 'password');
-    if (!validEmail(email) || !password || password.length > 64 || new TextEncoder().encode(password).length > 72) return fail(c, 'Email or password is incorrect. Please try again.', 401);
-    if (!await allowed(c, `login:${email}`, 10, 900)) return fail(c, 'Too many login attempts. Please try again later.', 429);
-    const found = await account(c, email);
-    if (found?.state === 'pending') return fail(c, 'Please sign up to complete your account setup.', 403);
-    // A fixed hash prevents unknown-email requests from skipping password-hash work.
-    const matched = await checkPassword(password, found?.password_hash || '$2b$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW');
-    if (!found || !matched) return fail(c, 'Email or password is incorrect. Please try again.', 401);
-    const signed = await issueSession(c.env, found);
-    if (!signed) return fail(c, 'Account access changed. Please log in again.', 409);
-    setCookie(c, 'portal', signed, { httpOnly: true, sameSite: 'Strict', secure: new URL(c.req.url).protocol === 'https:', path: '/', maxAge: SESSION_SECONDS });
-    return c.json({ token: signed, role: found.role });
-  });
-  app.use('/api/auth/me', authenticate);
-  app.use('/api/auth/logout', authenticate);
-  app.use('/api/admin/*', authenticate);
-  app.get('/api/auth/me', async c => { const found = await current(c); return found ? c.json({ role: found.role, email: found.email, name: found.full_name?.trim() || found.email }) : fail(c, 'Please log in.', 401); });
-  app.post('/api/auth/logout', async c => {
+  })
+  .post('/api/login', ...login)
+  .post('/api/auth/login', ...login)
+  .get('/api/auth/me', async c => { const found = await current(c); return found ? c.json({ role: found.role, email: found.email, name: found.full_name?.trim() || found.email }) : fail(c, 'Please log in.', 401); })
+  .post('/api/auth/logout', json<Record<string, never>>(), async c => {
     const account = current(c);
     await database(c).prepare('UPDATE accounts SET version=version+1 WHERE id=? AND version=?').bind(account.id, account.version).run();
     deleteCookie(c, 'portal', { path: '/' });
     // Leave KV to expire: deleting after a read could erase a concurrent newer login.
     return c.json({});
-  });
-  app.post('/api/admin/clients', async c => {
+  })
+  .post('/api/admin/clients', json<{ email: string }>(), async c => {
     const admin = await current(c); if (!admin) return fail(c, 'Please log in.', 401); if (admin.role !== 'admin') return fail(c, 'Admin access is required.', 403);
     const email = canonicalEmail(text(await body(c), 'email')); if (!validEmail(email)) return fail(c, 'Enter a valid email address.');
     const result = await database(c).prepare('INSERT INTO accounts(id,email,role,state) VALUES(?,?,\'client\',\'pending\') ON CONFLICT(email) DO NOTHING').bind(crypto.randomUUID(), email).run();
     return result.meta.changes === 1 ? c.json({}, 201) : fail(c, 'This email is already registered.', 409);
-  });
-  app.post('/api/auth/password/forgot', async c => {
+  })
+  .post('/api/auth/password/forgot', json<{ email: string }>(), async c => {
     const email = canonicalEmail(text(await body(c), 'email')); if (!validEmail(email)) return fail(c, 'Enter a valid email address.');
     if (!await allowed(c, `recovery:${email}`, 1, 60)) return fail(c, 'Please wait a minute before requesting another code.', 429);
     if (!await allowed(c, `recovery-day:${email}`, 10, 86400)) return fail(c, 'Too many recovery requests. Please try again later.', 429);
@@ -128,8 +137,8 @@ export function createApp(mailer?: RecoveryMailer) {
     ]);
     try { await (mailer ? mailer.sendCode(email, code) : enqueueMail(c.env, { type: 'verification', purpose: 'password_reset', id })); } catch { await database(c).prepare('UPDATE challenges SET consumed=1 WHERE id=?').bind(id).run(); return fail(c, 'Unable to send the verification code. Please try again later.', 503); }
     return c.json({ challengeId: id });
-  });
-  app.post('/api/auth/password/verify', async c => {
+  })
+  .post('/api/auth/password/verify', json<{ challengeId: string; code: string }>(), async c => {
     const data = await body(c); const id = text(data, 'challengeId'); const code = text(data, 'code');
     if (id.length !== 64) return fail(c, invalidCode);
     const attempt = await database(c).prepare('UPDATE challenges SET attempts=attempts+1 WHERE id=? AND consumed=0 AND verified=0 AND attempts<5 AND expires_at>? RETURNING code_hash').bind(id, now()).first<{ code_hash: string }>();
@@ -138,8 +147,8 @@ export function createApp(mailer?: RecoveryMailer) {
     const result = await database(c).prepare('UPDATE challenges SET verified=1,reset_hash=?,reset_expires_at=? WHERE id=? AND verified=0 AND consumed=0 AND expires_at>?').bind(await digest(resetToken), now() + 600, id, now()).run();
     if (result.meta.changes !== 1) return fail(c, invalidCode);
     return c.json({ resetToken });
-  });
-  app.post('/api/auth/password/reset', async c => {
+  })
+  .post('/api/auth/password/reset', json<{ resetToken: string; password: string }>(), async c => {
     const data = await body(c); const resetToken = text(data, 'resetToken'); const password = text(data, 'password');
     if (!validPassword(password)) return fail(c, PASSWORD_MESSAGE);
     if (resetToken.length !== 64) return fail(c, 'Password reset authorization is invalid or expired.', 403);
@@ -159,9 +168,10 @@ export function createApp(mailer?: RecoveryMailer) {
   mountAssets(app);
   app.notFound(c => c.json({ message: 'Not found.' }, 404));
   app.onError((error, c) => { if (error instanceof HTTPException && error.status === 401) return fail(c, 'Your session has ended. Please log in again.', 401); return new Response(JSON.stringify({ message: 'Account services are temporarily unavailable. Please try again.' }), { status: 503, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }); });
-  return app;
+  return routes;
 }
 export const app = createApp();
+export type AppType = typeof app;
 export default {
   queue: consumeMail,
   fetch: app.fetch,

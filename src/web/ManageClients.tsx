@@ -1,12 +1,12 @@
 import { useRef, useState, type FormEvent } from 'react';
-import { request } from './api';
+import { api } from './api';
 export default function ManageClients() {
   const lock = useRef(false); const [busy, setBusy] = useState(false); const [message, setMessage] = useState(''); const [error, setError] = useState('');
   async function register(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); if (lock.current) return; lock.current = true;
     const form = event.currentTarget; const email = String(new FormData(form).get('email') || '');
     setBusy(true); setMessage(''); setError('');
-    try { await request('admin/clients', { email }); setMessage('Client email registered. They can now sign up.'); form.reset(); }
+    try { await api.admin.clients.$post({ json: { email } }); setMessage('Client email registered. They can now sign up.'); form.reset(); }
     catch (e) { setError(e instanceof Error ? e.message : 'Unable to register this email. Please try again.'); }
     finally { setBusy(false); lock.current = false; }
   }

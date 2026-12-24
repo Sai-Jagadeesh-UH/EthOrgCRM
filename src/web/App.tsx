@@ -2,7 +2,7 @@ import PasswordField from './PasswordField';
 import { PASSWORD_MESSAGE, MOBILE_MESSAGE, validMobile } from '../../packages/shared/src/policy';
 import { useEffect, useRef, useState, type FormEvent, type InputHTMLAttributes, type ReactNode } from 'react';
 import { Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
-import { request, saveToken, clearToken, type Identity } from './api';
+import { api, data as read, saveToken, clearToken, type Identity } from './api';
 
 function Field({ label, ...props }: InputHTMLAttributes<HTMLInputElement> & { label: string }) {
   return <label>{label}<input name={label} required {...props} /></label>;
@@ -29,7 +29,7 @@ const value = (data: FormData, key: string) => String(data.get(key) || '');
 function Login() {
   const submission = useSubmission(); const navigate = useNavigate(); const location = useLocation();
   return <Form title="Log in" {...submission} notice={location.state?.notice} action="Log in" footer={<Link to="/signup">Sign up</Link>} onSubmit={data => submission.run(async () => {
-    const result = await request('login', { email: value(data, 'Email address'), password: value(data, 'Password') });
+    const result = await read(api.login.$post({ json: { email: value(data, 'Email address'), password: value(data, 'Password') } }));
     if (!result.token) throw new Error('Unable to confirm account access. Please try again.');
     if (result.role !== 'admin' && result.role !== 'client') throw new Error('Unable to confirm account access. Please try again.');
     saveToken(result.token);
@@ -51,11 +51,11 @@ function Signup() {
   const submission = useSubmission(); const navigate = useNavigate();
   const [eligible,setEligible]=useState(false),[email,setEmail]=useState(''),[challengeId,setChallengeId]=useState(''),[signupToken,setSignupToken]=useState('');
   const name=useRef<HTMLInputElement>(null);useEffect(()=>{if(eligible)name.current?.focus();},[eligible]);
-  async function sendSignupCode(){const result=await request('auth/signup/email/start',{email});if(!result.challengeId)throw new Error('Unable to send verification code. Please try again.');setChallengeId(result.challengeId);}
+  async function sendSignupCode(){const result=await read(api.auth.signup.email.start.$post({json:{email}}));if(!result.challengeId)throw new Error('Unable to send verification code. Please try again.');setChallengeId(result.challengeId);}
   return <Form title="Sign up" {...submission} notice={challengeId&&!eligible?'Enter the code sent to your email.':undefined} action={eligible?'Create account':challengeId?'Verify email':'Continue'} footer={<>{challengeId&&!eligible&&<><button className="link" type="button" disabled={submission.busy} onClick={()=>void submission.run(sendSignupCode)}>Resend code</button> · <button className="link" type="button" disabled={submission.busy} onClick={()=>{setChallengeId('');setSignupToken('');}}>Change email</button><br/><br/></>}<Link to="/login">Log in</Link></>} onSubmit={data=>submission.run(async()=>{
-    if(!eligible&&challengeId){const result=await request('auth/signup/email/verify',{challengeId,code:value(data,'Verification code')});if(!result.signupToken)throw new Error('Incorrect or expired code. Try again or request a new code.');setSignupToken(result.signupToken);setEligible(true);return;}
+    if(!eligible&&challengeId){const result=await read(api.auth.signup.email.verify.$post({json:{challengeId,code:value(data,'Verification code')}}));if(!result.signupToken)throw new Error('Incorrect or expired code. Try again or request a new code.');setSignupToken(result.signupToken);setEligible(true);return;}
     if(!eligible){
-      const result=await request('auth/signup/check',{email});
+      const result=await read(api.auth.signup.check.$post({json:{email}}));
       if(result.outcome==='not_registered')throw new Error('This email isn’t registered. Please contact the admin team to register before signing up.');
       if(result.outcome==='already_active')throw new Error('You already have an account. Please log in.');
       if(result.outcome!=='admin_verification_required' && result.outcome!=='eligible')throw new Error('Unable to check this email. Please try again.');
@@ -63,7 +63,7 @@ function Signup() {
     }
     if(!validMobile(value(data,'Mobile number')))throw new Error(MOBILE_MESSAGE);
     if(value(data,'Password')!==value(data,'Confirm password'))throw new Error('Passwords don’t match. Please try again.');
-    await request('auth/signup',{email,fullName:value(data,'Full name'),mobile:value(data,'Mobile number'),password:value(data,'Password'),...(signupToken?{signupToken}:{})});
+    await api.auth.signup.$post({json:{email,fullName:value(data,'Full name'),mobile:value(data,'Mobile number'),password:value(data,'Password'),...(signupToken?{signupToken}:{})}});
     navigate('/login',{replace:true,state:{notice:'Account setup complete. Please log in.'}});
   })}><Field label="Email address" type="email" autoComplete="email" value={email} onChange={e=>setEmail(e.target.value)} readOnly={eligible||!!challengeId}/>{challengeId&&!eligible&&<Field label="Verification code" autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} onChange={e=>{e.currentTarget.value=e.currentTarget.value.replace(/\D/g, "")}} autoFocus/>}{eligible&&<><label>Full name<input ref={name} name="Full name" required maxLength={120} pattern=".*\S.*" autoComplete="name"/></label><MobileField /><PasswordField label="Password" autoComplete="new-password" minLength={12} maxLength={64} aria-describedby="password-policy"/><p className="hint" id="password-policy">{PASSWORD_MESSAGE}</p><PasswordField label="Confirm password" autoComplete="new-password"/></>}</Form>;
 }
@@ -71,7 +71,7 @@ interface Recovery { email: string; challengeId: string; resetToken?: string; }
 function Forgot({ onChallenge }: { onChallenge: (value: Recovery) => void }) {
   const submission = useSubmission(); const navigate = useNavigate();
   return <Form title="Forgot password?" {...submission} action="Send verification code" footer={<Link to="/login">Back to login</Link>} onSubmit={data => submission.run(async () => {
-    const email = value(data, 'Email address'); const result = await request('auth/password/forgot', { email });
+    const email = value(data, 'Email address'); const result = await read(api.auth.password.forgot.$post({ json: { email } }));
     if (!result.challengeId) throw new Error('Unable to start recovery. Please try again.');
     onChallenge({ email, challengeId: result.challengeId }); navigate('/verify-code');
   })}><Field label="Email address" type="email" autoComplete="email" /></Form>;
@@ -79,11 +79,11 @@ function Forgot({ onChallenge }: { onChallenge: (value: Recovery) => void }) {
 function Verify({ recovery, onChallenge }: { recovery: Recovery; onChallenge: (value: Recovery) => void }) {
   const submission = useSubmission(); const navigate = useNavigate(); const [notice, setNotice] = useState('');
   return <Form title="Enter verification code" {...submission} notice={notice} action="Verify code" footer={<><button type="button" className="link" disabled={submission.busy} onClick={() => void submission.run(async () => {
-    setNotice(''); const result = await request('auth/password/forgot', { email: recovery.email });
+    setNotice(''); const result = await read(api.auth.password.forgot.$post({ json: { email: recovery.email } }));
     if (!result.challengeId) throw new Error('Unable to resend code. Please try again.');
     onChallenge({ email: recovery.email, challengeId: result.challengeId }); setNotice('A new code has been sent.');
   })}>Resend code</button><span aria-hidden="true"> · </span><Link to="/forgot-password">Change email</Link></>} onSubmit={data => submission.run(async () => {
-    const result = await request('auth/password/verify', { challengeId: recovery.challengeId, code: value(data, 'Verification code') });
+    const result = await read(api.auth.password.verify.$post({ json: { challengeId: recovery.challengeId, code: value(data, 'Verification code') } }));
     if (!result.resetToken) throw new Error('Incorrect or expired code. Try again or request a new code.');
     onChallenge({ ...recovery, resetToken: result.resetToken }); navigate('/reset-password');
   })}><Field label="Verification code" autoComplete="one-time-code" inputMode="numeric" /></Form>;
@@ -92,7 +92,7 @@ function Reset({ recovery }: { recovery: Recovery }) {
   const submission = useSubmission(); const navigate = useNavigate();
   return <Form title="Set a new password" {...submission} action="Reset password" onSubmit={data => submission.run(async () => {
     if (value(data, 'New password') !== value(data, 'Confirm password')) throw new Error('Passwords don’t match. Please try again.');
-    await request('auth/password/reset', { resetToken: recovery.resetToken, password: value(data, 'New password') });
+    await api.auth.password.reset.$post({ json: { resetToken: recovery.resetToken!, password: value(data, 'New password') } });
     navigate('/login', { replace: true, state: { notice: 'Password reset successfully. Please log in.' } });
   })}><PasswordField label="New password" autoComplete="new-password" minLength={12} maxLength={64} aria-describedby="password-policy" /><p className="hint" id="password-policy">{PASSWORD_MESSAGE}</p><PasswordField label="Confirm password" autoComplete="new-password" /></Form>;
 }

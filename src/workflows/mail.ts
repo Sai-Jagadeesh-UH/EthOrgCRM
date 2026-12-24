@@ -1,5 +1,5 @@
 import type { MessageBatch } from '@cloudflare/workers-types';
-import { z } from 'zod';
+import * as z from 'zod/v4-mini';
 import type { Env } from '../api/sessions';
 import { cloudflareMailer } from '../api/email';
 import { digest, validEmail } from '../api/security';
@@ -8,13 +8,13 @@ const mail = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('verification'),
     purpose: z.enum(['password_reset', 'admin_signup', 'client_signup']),
-    id: z.string().length(64),
+    id: z.string().check(z.length(64)),
   }),
   z.object({
     type: z.literal('notification'),
-    to: z.string().refine(validEmail),
-    subject: z.string().trim().min(1).max(200).regex(/^[^\r\n]+$/),
-    text: z.string().trim().min(1).max(16000),
+    to: z.string().check(z.refine(validEmail)),
+    subject: z.string().check(z.trim(), z.minLength(1), z.maxLength(200), z.regex(/^[^\r\n]+$/)),
+    text: z.string().check(z.trim(), z.minLength(1), z.maxLength(16000)),
   }),
 ]);
 export type MailJob = z.infer<typeof mail>;

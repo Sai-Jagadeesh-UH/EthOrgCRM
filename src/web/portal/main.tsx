@@ -20,7 +20,6 @@ import {
   PanelLeft,
   ShieldCheck,
 } from "lucide-react";
-import "@fontsource-variable/inter";
 import { months, statements as seed, money, initialTickets } from "./data";
 import { Landscape } from "./Landscape";
 import "./style.css";
