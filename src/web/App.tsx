@@ -29,7 +29,14 @@ const value = (data: FormData, key: string) => String(data.get(key) || '');
 function Login() {
   const submission = useSubmission(); const navigate = useNavigate(); const location = useLocation();
   return <Form title="Log in" {...submission} notice={location.state?.notice} action="Log in" footer={<Link to="/signup">Sign up</Link>} onSubmit={data => submission.run(async () => {
-    const result = await read(api.login.$post({ json: { email: value(data, 'Email address'), password: value(data, 'Password') } }));
+    const email = value(data, 'Email address');
+    let result;
+    try { result = await read(api.login.$post({ json: { email, password: value(data, 'Password') } })); }
+    catch (e) {
+      if (!(e as { signup?: boolean }).signup) throw e;
+      navigate('/signup', { state: { email, notice: (e as Error).message } });
+      return;
+    }
     if (!result.token) throw new Error('Unable to confirm account access. Please try again.');
     if (result.role !== 'admin' && result.role !== 'client') throw new Error('Unable to confirm account access. Please try again.');
     saveToken(result.token);
@@ -48,11 +55,11 @@ function MobileField() {
     }} />;
 }
 function Signup() {
-  const submission = useSubmission(); const navigate = useNavigate();
-  const [eligible,setEligible]=useState(false),[email,setEmail]=useState(''),[challengeId,setChallengeId]=useState(''),[signupToken,setSignupToken]=useState('');
+  const submission = useSubmission(); const navigate = useNavigate(); const location = useLocation();
+  const [eligible,setEligible]=useState(false),[email,setEmail]=useState<string>(location.state?.email ?? ''),[challengeId,setChallengeId]=useState(''),[signupToken,setSignupToken]=useState('');
   const name=useRef<HTMLInputElement>(null);useEffect(()=>{if(eligible)name.current?.focus();},[eligible]);
   async function sendSignupCode(){const result=await read(api.auth.signup.email.start.$post({json:{email}}));if(!result.challengeId)throw new Error('Unable to send verification code. Please try again.');setChallengeId(result.challengeId);}
-  return <Form title="Sign up" {...submission} notice={challengeId&&!eligible?'Enter the code sent to your email.':undefined} action={eligible?'Create account':challengeId?'Verify email':'Continue'} footer={<>{challengeId&&!eligible&&<><button className="link" type="button" disabled={submission.busy} onClick={()=>void submission.run(sendSignupCode)}>Resend code</button> · <button className="link" type="button" disabled={submission.busy} onClick={()=>{setChallengeId('');setSignupToken('');}}>Change email</button><br/><br/></>}<Link to="/login">Log in</Link></>} onSubmit={data=>submission.run(async()=>{
+  return <Form title="Sign up" {...submission} notice={!challengeId?location.state?.notice:!eligible?'Enter the code sent to your email.':undefined} action={eligible?'Create account':challengeId?'Verify email':'Continue'} footer={<>{challengeId&&!eligible&&<><button className="link" type="button" disabled={submission.busy} onClick={()=>void submission.run(sendSignupCode)}>Resend code</button> · <button className="link" type="button" disabled={submission.busy} onClick={()=>{setChallengeId('');setSignupToken('');}}>Change email</button><br/><br/></>}<Link to="/login">Log in</Link></>} onSubmit={data=>submission.run(async()=>{
     if(!eligible&&challengeId){const result=await read(api.auth.signup.email.verify.$post({json:{challengeId,code:value(data,'Verification code')}}));if(!result.signupToken)throw new Error('Incorrect or expired code. Try again or request a new code.');setSignupToken(result.signupToken);setEligible(true);return;}
     if(!eligible){
       const result=await read(api.auth.signup.check.$post({json:{email}}));

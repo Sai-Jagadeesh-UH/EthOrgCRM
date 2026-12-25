@@ -9,7 +9,21 @@ npm run db:migrate
 npm run dev
 ```
 
-Open /login on the printed origin. Setup preserves an existing .dev.vars. Local email is simulated by default. D1 and KV IDs are placeholders. Provision separate bindings and JWT_SECRET and review email settings before any deployment.
+Open /login on the printed origin. Setup preserves an existing .dev.vars. Local email is simulated by default. Local D1 and KV use placeholder IDs; production IDs apply only to production builds.
+
+## Deployment
+
+Production is the `ethorg-access` Worker at https://crm.ethorg.com. It needs the `ethorg-mail` and `ethorg-mail-failed` queues, the `JWT_SECRET` secret and Email Sending on `crm.ethorg.com`.
+
+```sh
+npm test && npm run typecheck
+npm run db:migrate:remote
+npm run deploy
+```
+
+## Accounts
+
+No account is seeded. Any `@ethosailsolutions.org` address is an administrator: its first login attempt leads to sign up, where the mailbox is verified by code before the record is created. Administrators register client emails, which sends each client a welcome email with the sign-up link. Clients verify their mailbox, set up their account and log in.
 
 ## Source layout
 

@@ -1,7 +1,7 @@
 import { deliverMail } from '../src/workflows/mail';
 // @vitest-environment node
 import type { EmailMessage, EmailMessageBuilder, EmailSendResult } from '@cloudflare/workers-types';
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from 'node:fs/promises';
 import { Miniflare } from "miniflare";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/api/worker";
@@ -13,7 +13,9 @@ let mf: Miniflare;
 let db: D1Database;
 let kv: Awaited<ReturnType<Miniflare['getKVNamespace']>>;
 const secret = 'test-only-secret-at-least-thirty-two-bytes-long';
-const env = () => ({ DB: db, SESSIONS: kv, JWT_SECRET: secret });
+let queued: unknown[];
+let failQueue: boolean;
+const env = () => ({ DB: db, SESSIONS: kv, JWT_SECRET: secret, MAIL_QUEUE: { async send(job: unknown) { if (failQueue) throw new Error('queue down'); queued.push(job); } } });
 let delivered: { email: string; code: string }[];
 let app: ReturnType<typeof createApp>;
 const origin = "https://ethorg.example";
@@ -58,20 +60,19 @@ beforeAll(async () => {
 	mf = new Miniflare({ workers: [{ config: { name: 'auth-test', compatibilityDate: '2026-12-10', env: { DB: { type: 'd1', name: 'auth-test' }, SESSIONS: { type: 'kv', id: 'test-sessions' } }, manifest: { mainModule: 'index.js', modulesRoot: process.cwd(), modules: { 'index.js': { type: 'esm', contents: 'export default {fetch(){return new Response("ok")}}' } } } } }] });
 	db = await mf.getD1Database("DB");
  kv = await mf.getKVNamespace("SESSIONS");
-	const sql = await readFile(
-		new URL("../migrations/0001_auth.sql", import.meta.url),
-		"utf8",
-	);
-	await db.exec(sql.replaceAll("\n", " "));
- await db.exec((await readFile(new URL('../migrations/0002_admin_enrollment.sql', import.meta.url), 'utf8')).replaceAll('\n', ' '));
+	const dir = new URL("../migrations/", import.meta.url);
+	for (const file of (await readdir(dir)).filter((f) => f.endsWith(".sql")).sort())
+		await db.exec((await readFile(new URL(file, dir), "utf8")).replace(/^--.*$/gm, "").replaceAll("\n", " "));
 });
 afterAll(async () => {
 	await mf?.dispose();
 });
 beforeEach(async () => {
-	for (const table of ["admin_enrollments", "sessions", "challenges", "accounts", "rate_limits"])
+	for (const table of ["admin_enrollments", "sessions", "challenges", "client_registrations", "accounts", "rate_limits"])
 		await db.prepare(`DELETE FROM ${table}`).run();
 	delivered = [];
+	queued = [];
+	failQueue = false;
 	const mailer: RecoveryMailer = {
 		async sendCode(email, code) {
 			delivered.push({ email, code });
@@ -330,10 +331,8 @@ describe("D1 account access", () => {
 	it("rejects unconfigured email without creating a challenge", async () => {
 		app = createApp();
 		await seed("client@example.com", "client", true);
-		expect(
-			(await post("auth/password/forgot", { email: "client@example.com" }))
-				.status,
-		).toBe(503);
+		const response = await app.request(`${origin}/api/auth/password/forgot`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify({ email: "client@example.com" }) }, { ...env(), MAIL_QUEUE: undefined });
+		expect(response.status).toBe(503);
 		expect(
 			await db
 				.prepare("SELECT COUNT(*) AS count FROM challenges WHERE consumed=0")
@@ -553,4 +552,62 @@ it('upgrades a pending account to administrator on verified admin signup', async
   expect((await post('auth/signup', { email, fullName: 'Promoted', mobile: '+15555550123', password: 'original password', signupToken })).status).toBe(200);
   expect(await db.prepare('SELECT role,state,full_name,version FROM accounts').first()).toEqual({ role: 'admin', state: 'active', full_name: 'Promoted', version: 1 });
   expect(await db.prepare('SELECT COUNT(*) FROM admin_enrollments WHERE consumed=0').first('COUNT(*)')).toBe(0);
+});
+
+it('sends a new admin-domain login to sign up, but not unknown outside addresses', async () => {
+  const attempt = (email: string) => post('login', { email, password: 'anything at all' });
+  const admin = await attempt('new@ethosailsolutions.org');
+  expect(admin.status).toBe(403);
+  expect(await admin.json()).toMatchObject({ signup: true });
+  const outsider = await attempt('new@example.com');
+  expect(outsider.status).toBe(401);
+  expect(await outsider.json()).not.toHaveProperty('signup');
+});
+
+async function adminSession() {
+  await seed('admin@example.com', 'admin', true);
+  return login('admin@example.com');
+}
+const listClients = async (token: string) => (await (await app.request(`${origin}/api/admin/clients`, { headers: { Authorization: `Bearer ${token}` } }, env())).json() as { clients: Record<string, unknown>[] }).clients;
+
+it('records a registration, invites the client and confirms to the admin', async () => {
+  const admin = await adminSession();
+  const response = await post('admin/clients', { email: 'New@example.com' }, admin);
+  expect(response.status).toBe(201);
+  expect(await response.json()).toEqual({ invited: true });
+  expect(queued).toEqual([
+    expect.objectContaining({ type: 'notification', to: 'new@example.com', text: expect.stringContaining(`${origin}/signup`) }),
+    expect.objectContaining({ type: 'notification', to: 'admin@example.com', text: expect.stringContaining('new@example.com') }),
+  ]);
+  expect(await listClients(admin)).toEqual([{ email: 'new@example.com', name: null, state: 'pending', registeredBy: 'admin@example.com', registeredAt: expect.any(Number), inviteStatus: 'queued' }]);
+});
+
+it('keeps the client when the invitation cannot be queued, and resends it', async () => {
+  const admin = await adminSession();
+  failQueue = true;
+  const response = await post('admin/clients', { email: 'new@example.com' }, admin);
+  expect(response.status).toBe(201);
+  expect(await response.json()).toEqual({ invited: false });
+  expect((await listClients(admin))[0]).toMatchObject({ inviteStatus: 'failed', state: 'pending' });
+  failQueue = false;
+  expect(await (await post('admin/clients/resend', { email: 'new@example.com' }, admin)).json()).toEqual({ invited: true });
+  expect((await listClients(admin))[0]).toMatchObject({ inviteStatus: 'queued' });
+  expect(queued).toHaveLength(2);
+});
+
+it('limits the client list and resending to administrators and pending clients', async () => {
+  const admin = await adminSession();
+  await seed('client@example.com', 'client', true);
+  const client = await login('client@example.com');
+  expect((await app.request(`${origin}/api/admin/clients`, { headers: { Authorization: `Bearer ${client}` } }, env())).status).toBe(403);
+  expect((await post('admin/clients/resend', { email: 'client@example.com' }, client)).status).toBe(403);
+  expect((await post('admin/clients/resend', { email: 'client@example.com' }, admin)).status).toBe(404);
+  expect(queued).toEqual([]);
+});
+
+it('refuses to register an admin-domain address as a client', async () => {
+  await seed('admin@example.com', 'admin', true);
+  const admin = await login('admin@example.com');
+  expect((await post('admin/clients', { email: 'staff@ethosailsolutions.org' }, admin)).status).toBe(400);
+  expect(queued).toEqual([]);
 });

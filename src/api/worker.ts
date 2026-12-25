@@ -1,6 +1,6 @@
-import { and, eq, exists, gt, inArray, lt, sql } from 'drizzle-orm';
+import { and, desc, eq, exists, gt, inArray, lt, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
-import { accounts, admin_enrollments, challenges } from '../drizzle/schema';
+import { accounts, admin_enrollments, challenges, client_registrations } from '../drizzle/schema';
 import { challengeCode, enqueueMail, consumeMail } from '../workflows/mail';
 import { MOBILE_MESSAGE, validMobile } from '../../packages/shared/src/policy';
 import { mountAssets } from './modules/assets';
@@ -32,6 +32,17 @@ function text(data: Record<string, unknown>, key: string) { return typeof data[k
 async function account(c: Ctx, email: string) { return database(c).select().from(accounts).where(eq(accounts.email, email)).get(); }
 function current(c: Ctx) { return c.get('account'); }
 const allowed = (c: Ctx, key: string, max: number, seconds: number) => withinLimit(c.env.DB!, key, max, seconds);
+// Queues the client's invitation, records the outcome, then sends the administrator a copy for the trail.
+async function invite(c: Ctx, accountId: string, email: string) {
+  const admin = current(c).email;
+  const send = (to: string, subject: string, message: string) => enqueueMail(c.env, { type: 'notification', to, subject, text: message }).then(() => true, () => false);
+  const invited = await send(email, 'Welcome to EthOrg', `An EthOrg administrator has registered you.\n\nSign up with this email address to set up your account:\n${new URL(c.req.url).origin}/signup`);
+  const record = { registered_by: admin, registered_at: now(), invite_status: invited ? 'queued' as const : 'failed' as const };
+  await database(c).insert(client_registrations).values({ account_id: accountId, ...record })
+    .onConflictDoUpdate({ target: client_registrations.account_id, set: { invite_status: record.invite_status } });
+  await send(admin, 'EthOrg client registration', `${email} has been registered as a client.\n\n${invited ? 'Their invitation email is queued for delivery.' : 'Their invitation email could not be sent. Use "Resend invitation" in the admin portal.'}`);
+  return invited;
+}
 // Verified against for unknown emails so they cost the same hashing work as real ones.
 const DUMMY_HASH = `pbkdf2:100000:${'0'.repeat(32)}:${'0'.repeat(64)}`;
 export function createApp(mailer?: RecoveryMailer) {
@@ -57,6 +68,8 @@ export function createApp(mailer?: RecoveryMailer) {
     if (!validEmail(email) || !password || password.length > 64 || new TextEncoder().encode(password).length > 72) return fail(c, 'Email or password is incorrect. Please try again.', 401);
     if (!await allowed(c, `login:${email}`, 10, 900)) return fail(c, 'Too many login attempts. Please try again later.', 429);
     const found = await account(c, email);
+    // A new admin-domain address has no record until its owner signs up.
+    if (adminEmail(email) && (!found || found.state === 'pending')) return c.json({ message: 'Please sign up to complete your account setup.', signup: true }, 403);
     if (found?.state === 'pending') return fail(c, 'Please sign up to complete your account setup.', 403);
     // Pre-PBKDF2 (bcrypt) hashes can no longer be verified.
     if (found?.password_hash?.startsWith('$2')) return fail(c, 'Your password needs to be reset. Use “Forgot password?” to set a new one.', 403);
@@ -141,11 +154,30 @@ export function createApp(mailer?: RecoveryMailer) {
     // Leave KV to expire: deleting after a read could erase a concurrent newer login.
     return c.json({});
   })
+  .get('/api/admin/clients', async c => {
+    if (current(c).role !== 'admin') return fail(c, 'Admin access is required.', 403);
+    const clients = await database(c).select({
+      email: accounts.email, name: accounts.full_name, state: accounts.state,
+      registeredBy: client_registrations.registered_by, registeredAt: client_registrations.registered_at, inviteStatus: client_registrations.invite_status,
+    }).from(accounts).leftJoin(client_registrations, eq(client_registrations.account_id, accounts.id))
+      .where(eq(accounts.role, 'client')).orderBy(desc(client_registrations.registered_at), accounts.email);
+    return c.json({ clients });
+  })
   .post('/api/admin/clients', json<{ email: string }>(), async c => {
-    const admin = await current(c); if (!admin) return fail(c, 'Please log in.', 401); if (admin.role !== 'admin') return fail(c, 'Admin access is required.', 403);
+    if (current(c).role !== 'admin') return fail(c, 'Admin access is required.', 403);
     const email = canonicalEmail(text(await body(c), 'email')); if (!validEmail(email)) return fail(c, 'Enter a valid email address.');
-    const result = await database(c).insert(accounts).values({ id: crypto.randomUUID(), email, role: 'client', state: 'pending' }).onConflictDoNothing({ target: accounts.email });
-    return result.meta.changes === 1 ? c.json({}, 201) : fail(c, 'This email is already registered.', 409);
+    if (adminEmail(email)) return fail(c, 'This address is an administrator address. They can sign up directly.');
+    const id = crypto.randomUUID();
+    const result = await database(c).insert(accounts).values({ id, email, role: 'client', state: 'pending' }).onConflictDoNothing({ target: accounts.email });
+    if (result.meta.changes !== 1) return fail(c, 'This email is already registered.', 409);
+    return c.json({ invited: await invite(c, id, email) }, 201);
+  })
+  .post('/api/admin/clients/resend', json<{ email: string }>(), async c => {
+    if (current(c).role !== 'admin') return fail(c, 'Admin access is required.', 403);
+    const email = canonicalEmail(text(await body(c), 'email'));
+    const found = await account(c, email);
+    if (found?.role !== 'client' || found.state !== 'pending') return c.json({ message: 'There is no pending client with that email address.' }, 404);
+    return c.json({ invited: await invite(c, found.id, email) });
   })
   .post('/api/auth/password/forgot', json<{ email: string }>(), async c => {
     const email = canonicalEmail(text(await body(c), 'email')); if (!validEmail(email)) return fail(c, 'Enter a valid email address.');

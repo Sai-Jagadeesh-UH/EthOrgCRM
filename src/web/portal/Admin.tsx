@@ -60,7 +60,7 @@ export function Admin({
       <div className="directory">
         <section>
           <div className="heading">
-            <h2>All clients ({clients.length})</h2>
+            <h2>Sample clients ({clients.length})</h2>
             <a className="link" href="#add-client">
               Add client
             </a>
@@ -82,49 +82,8 @@ export function Admin({
       </div>
     );
   }
-  if (page === 5)
-    return (
-      <section>
-        <form
-          onChange={() => setNotice("")}
-          onSubmit={(event) => {
-            event.preventDefault();
-            const data = new FormData(event.currentTarget);
-            const name = String(data.get("name")).trim();
-            const email = String(data.get("email")).trim();
-            if (!name) return setNotice("Enter a client name.");
-            if (
-              clients.some(
-                (c) => c.profile.email.toLowerCase() === email.toLowerCase(),
-              )
-            )
-              return setNotice("This email already belongs to a client.");
-            add({
-              profile: { name, email },
-              tickets: [],
-              statements: seed.map((s) => ({
-                ...s,
-                id: s.id + "-" + (clients.length + 1),
-                amount: 0,
-                status: "Pending",
-                items: s.items.map(([label]) => [label, 0]),
-              })),
-            });
-          }}
-        >
-          <label>
-            Full name
-            <input required name="name" />
-          </label>
-          <label>
-            Email address
-            <input required type="email" name="email" />
-          </label>
-          <button className="primary">Create client</button>
-          <p role="alert">{notice}</p>
-        </form>
-      </section>
-    );
+  // Client registration is real and rendered by the portal; there is no sample form.
+  if (page === 5) return null;
   if (page === 6)
     return (
       <section>

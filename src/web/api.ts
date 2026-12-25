@@ -20,7 +20,7 @@ async function send(input: RequestInfo | URL, init?: RequestInit) {
   if (response.status === 401 && protectedCall && sessionStorage.getItem(tokenKey) === token) { clearToken(); window.dispatchEvent(new Event('ethorg:session-ended')); }
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
-    throw new Error(data.message || 'Something went wrong. Please try again.');
+    throw Object.assign(new Error(data.message || 'Something went wrong. Please try again.'), { signup: data.signup === true });
   }
   return response;
 }

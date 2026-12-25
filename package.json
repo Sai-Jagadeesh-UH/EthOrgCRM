@@ -15,10 +15,11 @@
     "preview": "vite preview --host 127.0.0.1",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "cf d1 migrations apply 00000000-0000-4000-8000-000000000001 --local",
-    "admin:create": "node scripts/create-admin.ts",
+    "db:migrate:remote": "cf d1 migrations apply 795e0d34-4b34-4903-88a9-2f39ccc3bc1d --mode production",
     "setup:local": "node scripts/setup-local.mjs",
     "build:admin": "node scripts/build-portals.mjs admin",
-    "build:client": "node scripts/build-portals.mjs client"
+    "build:client": "node scripts/build-portals.mjs client",
+    "deploy": "npm run build && cf deploy --prebuilt"
   },
   "dependencies": {
     "drizzle-orm": "^0.45.4",

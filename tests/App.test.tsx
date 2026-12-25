@@ -1,7 +1,7 @@
 import { Dashboard } from '../src/web/Dashboard';
 import ManageClients from '../src/web/ManageClients';
 import { Admin } from '../src/web/portal/Admin';
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -26,6 +26,7 @@ function open(path = "/login") {
 		</MemoryRouter>,
 	);
 }
+const row = (inviteStatus: string) => ({ email: 'new@example.com', name: null, state: 'pending', registeredBy: 'admin@example.com', registeredAt: 1798000000, inviteStatus });
 async function fill(label: string, value: string) {
 	await userEvent.type(screen.getByLabelText(label), value);
 }
@@ -202,10 +203,21 @@ it("binds recovery to the challenge and resets only with server authorization", 
 	});
 });
 it('lets an authenticated admin register a client email', async () => {
-  reply({ role: 'admin', email: 'admin@example.com' }); open('/admin'); await screen.findByRole('heading', { name: 'Manage clients' });
-  await fill('Email address', 'new@example.com'); reply({}, 201); await userEvent.click(screen.getByRole('button', { name: 'Register client' }));
-  expect(await screen.findByRole('status')).toHaveTextContent('Client email registered. They can now sign up.');
-  expect(JSON.parse(mockFetch.mock.calls[1][1].body)).toEqual({ email: 'new@example.com' });
+  reply({ role: 'admin', email: 'admin@example.com' }); reply({ clients: [] }); open('/admin'); await screen.findByText('No clients registered yet.');
+  await fill('Email address', 'new@example.com'); reply({ invited: true }, 201); reply({ clients: [row('queued')] }); await userEvent.click(screen.getByRole('button', { name: 'Register client' }));
+  expect(await screen.findByRole('status')).toHaveTextContent('Client registered. An invitation email is on its way.');
+  expect(await screen.findByRole('cell', { name: 'new@example.com' })).toBeVisible();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(JSON.parse(mockFetch.mock.calls[2][1].body)).toEqual({ email: 'new@example.com' });
+});
+it('pops up when the invitation could not be sent and retries from there', async () => {
+  reply({ role: 'admin', email: 'admin@example.com' }); reply({ clients: [] }); open('/admin'); await screen.findByText('No clients registered yet.');
+  await fill('Email address', 'new@example.com'); reply({ invited: false }, 201); reply({ clients: [row('failed')] }); await userEvent.click(screen.getByRole('button', { name: 'Register client' }));
+  const popup = await screen.findByRole('dialog', { name: 'Invitation not sent' });
+  expect(popup).toHaveTextContent('new@example.com');
+  reply({ invited: true }); reply({ clients: [row('queued')] }); await userEvent.click(within(popup).getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByRole('status')).toHaveTextContent('Invitation sent to new@example.com.');
+  expect(screen.queryByRole('dialog')).toBeNull();
 });
 it('toggles password visibility without submitting login', async () => {
   open(); await fill('Password', 'sample password');
@@ -240,7 +252,7 @@ it('shows an accepted phone example and independent signup password toggles', as
   expect(screen.getByLabelText('Confirm password')).toHaveAttribute('type', 'text'); expect(screen.getByLabelText('Password')).toHaveAttribute('type', 'password');
 });
 it('redirects to login when an authenticated API call rejects the session', async () => {
-  sessionStorage.setItem('ethorg_token', 'old.jwt.token'); reply({ role: 'admin', email: 'admin@example.com' }); open('/admin'); await screen.findByRole('heading', { name: 'Manage clients' });
+  sessionStorage.setItem('ethorg_token', 'old.jwt.token'); reply({ role: 'admin', email: 'admin@example.com' }); reply({ clients: [] }); open('/admin'); await screen.findByText('No clients registered yet.');
   await fill('Email address', 'new@example.com'); reply({ message: 'Your session has ended. Please log in again.' }, 401); await userEvent.click(screen.getByRole('button', { name: 'Register client' }));
   expect(await screen.findByRole('heading', { name: 'Log in' })).toBeVisible(); expect(sessionStorage.getItem('ethorg_token')).toBeNull();
 });
@@ -260,4 +272,15 @@ it.each(["Taylor Lee", "Jordan Park"])("shows the signed-in profile for %s", asy
 	await userEvent.click(await screen.findByText(name));
 	expect(await screen.findByLabelText("Full name")).toHaveValue(name);
 	expect(screen.getByDisplayValue(email)).toBeVisible();
+});
+
+it("moves a new administrator from login to signup with the email filled in", async () => {
+	reply({ message: "Please sign up to complete your account setup.", signup: true }, 403);
+	open();
+	await fill("Email address", "new@ethosailsolutions.org");
+	await fill("Password", "anything at all");
+	await userEvent.click(screen.getByRole("button", { name: "Log in" }));
+	expect(await screen.findByRole("heading", { name: "Sign up" })).toBeVisible();
+	expect(screen.getByLabelText("Email address")).toHaveValue("new@ethosailsolutions.org");
+	expect(screen.getByRole("status")).toHaveTextContent("Please sign up to complete your account setup.");
 });

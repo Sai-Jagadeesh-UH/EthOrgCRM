@@ -52,3 +52,11 @@ export const admin_enrollments = sqliteTable('admin_enrollments', {
   token_hash: text('token_hash').unique(),
   consumed: integer('consumed').notNull().default(0),
 }, (t) => [index('admin_enrollments_email').on(t.email)]);
+
+// Who registered each client, and whether their invitation email reached the queue.
+export const client_registrations = sqliteTable('client_registrations', {
+  account_id: text('account_id').primaryKey().references(() => accounts.id),
+  registered_by: text('registered_by').notNull(),
+  registered_at: integer('registered_at').notNull(),
+  invite_status: text('invite_status', { enum: ['queued', 'failed'] }).notNull(),
+});

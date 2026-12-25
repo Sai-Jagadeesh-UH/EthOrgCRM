@@ -8,6 +8,13 @@
       "when": 1798154200286,
       "tag": "20261224231640_baseline",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1798158844440,
+      "tag": "20261225003404_client_registrations",
+      "breakpoints": true
     }
   ]
 }

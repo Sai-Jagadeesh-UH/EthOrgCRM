@@ -278,8 +278,10 @@ export function Portal({identity, role, logout, manageClients, Admin}: {identity
       <main>
         <div className="wrap">
           <h1 className="sr-dashboard">{admin ? "Admin" : "Client"} dashboard</h1>
-          {admin && page === 4 && !detail && manageClients}
-          <p>Preview · CRM pages use sample records.</p>
+          {admin && ((page === 4 && !detail) || page === 5) && manageClients}
+          <p className="sample-label" role="note">
+            <strong>Sample data.</strong> The{admin ? " clients," : ""} statements, tickets and amounts below are made-up placeholders, not real records.
+          </p>
           {admin && page !== 4 && (
             <label className="client-picker">
               Client

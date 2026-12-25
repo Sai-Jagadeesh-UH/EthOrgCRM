@@ -2,7 +2,7 @@ import type { InferEnv } from 'cf/config';
 import type config from '../../cloudflare.config';
 import { validEmail } from './security';
 export interface RecoveryMailer { sendCode(email: string, code: string, purpose?: 'password_reset' | 'admin_signup' | 'client_signup'): Promise<void>; }
-export type EmailBindings = Partial<Pick<InferEnv<typeof config.worker>, 'EMAIL' | 'MAIL_QUEUE'>> & { EMAIL_FROM?: string };
+export type EmailBindings = Partial<Pick<InferEnv<ReturnType<typeof config>['worker']>, 'EMAIL' | 'MAIL_QUEUE'>> & { EMAIL_FROM?: string };
 export const RECOVERY_CODE_SECONDS = 10 * 60;
 export function cloudflareMailer(env: EmailBindings): RecoveryMailer | null {
   const binding = env.EMAIL; const from = env.EMAIL_FROM?.trim();

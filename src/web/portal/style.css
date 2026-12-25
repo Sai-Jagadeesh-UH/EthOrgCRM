@@ -339,6 +339,13 @@ dialog {
 .detail h2 {
   margin-bottom: 16px;
 }
+.sample-label {
+  background: #fff4d6;
+  border: 1px solid #d9a520;
+  border-radius: 8px;
+  padding: 10px 14px;
+  color: #5c4300;
+}
 dialog {
   width: min(480px, 95vw);
   color: inherit;
